@@ -1,6 +1,6 @@
 # Video Photo Rip
 
-A small Windows app that turns any moment of a video into a polished photo.
+A small app for Windows and Android that turns any moment of a video into a polished photo.
 
 1. **Open a video**, or drop one on the window.
 2. **Stop where you like.** Step frame by frame with the arrow keys, or press
@@ -9,9 +9,9 @@ A small Windows app that turns any moment of a video into a polished photo.
    edit. Drag the divider to compare before and after, and scroll to zoom.
 4. **Save** as JPEG or PNG.
 
-Everything runs on your PC. No video or photo is uploaded.
+Everything runs on your own device. No video or photo is uploaded.
 
-## Getting the app
+## Getting the Windows app
 
 Open the **Actions** tab on GitHub, choose the latest *Build Windows app* run and
 download **VideoPhotoRip** at the bottom. Unzip it and run `VideoPhotoRip.exe`;
@@ -20,6 +20,23 @@ app on the Releases page.
 
 Windows may warn that the app is from an unknown publisher because it isn't
 code-signed. Choose *More info → Run anyway*.
+
+## Getting the Android app
+
+Needs Android 10 or later. Download **VideoPhotoRip-Android** from the latest
+*Build Android app* run, unzip it and open `VideoPhotoRip.apk` on the phone.
+Android asks you to allow installing from that app the first time.
+
+Each build is signed with a fresh key, so remove the old version before
+installing a newer one. Saved photos are in the gallery and aren't affected.
+
+It works like the Windows app, with a few differences:
+
+- Open a video from inside the app, or share one to it from your gallery.
+- Photos are saved as JPEG in *Pictures/Video Photo Rip*.
+- Videos larger than 1280 pixels default to 2×, which takes the same time as 4×
+  but far less memory. You can switch to 4×.
+- Keep the app open while it enhances; Android may stop it in the background.
 
 ## Good to know
 
@@ -30,7 +47,8 @@ code-signed. Choose *More info → Run anyway*.
   processor otherwise. On a 4-core processor a Full HD frame takes about 45 seconds.
 - **Look:** *Natural* corrects white balance, light, contrast, colour and
   sharpness within tight limits. *Vivid* goes further. *No colour edit* only enlarges.
-- **HDR** phone video (HLG and HDR10) is converted to normal photo colours.
+- **HDR** phone video (HLG and HDR10) is converted to normal photo colours. On
+  Android the phone does this itself, so results vary by model.
 - AI enlargement cleans and sharpens, but can't recover what the camera never
   recorded. Small, distant faces and lettering stay approximate.
 
@@ -57,6 +75,10 @@ python build.py             # make dist/VideoPhotoRip.exe (on Windows)
 | `enhance.py` | AI upscaling and the finishing edit |
 | `player.py` | Background playback thread |
 | `views.py`, `window.py` | The interface |
+
+The Android app is in `android/` (Kotlin, no UI libraries) and shares the model
+file. `Enhance.kt` mirrors `enhance.py`, so change both together. Build it with
+Android Studio, or `gradle assembleRelease` in that folder.
 
 Upscaling uses [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN)
 (`realesr-general-x4v3`, BSD 3-Clause, licence in `videophotorip/models`),
