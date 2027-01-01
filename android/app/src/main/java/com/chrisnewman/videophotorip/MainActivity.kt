@@ -544,7 +544,7 @@ class MainActivity : Activity(), FramePlayer.Events, TextureView.SurfaceTextureL
         // The upscaled picture may be updated later, so never hand it out.
         if (strength == 0f) return big.copy(Bitmap.Config.ARGB_8888, false)
         val photo = Bitmap.createBitmap(big.width, big.height, Bitmap.Config.ARGB_8888)
-        finish(BitmapRaster(big), BitmapRaster(photo), strength, scale)
+        finish(BitmapRaster(big), BitmapRaster(photo), strength, scale, FaceKeeper(foundFaces, keepFaces))
         return photo
     }
 

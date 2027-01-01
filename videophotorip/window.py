@@ -119,7 +119,7 @@ class Enhancer(QObject):
                         FaceKeeper(self._faces, face_strength), big)
                     self._cached = (image, scale, big)
                     self._face_strength = face_strength
-                photo = finish(big, strength, scale)
+                photo = finish(big, strength, scale, FaceKeeper(self._faces, face_strength))
                 # The cached picture may be updated later, so never hand it out.
                 self.done.emit(job, big.copy() if photo is big else photo, len(self._faces))
             except Cancelled:

@@ -161,8 +161,10 @@ class Upscaler(model: ByteArray, threads: Int) : AutoCloseable {
  * A restrained photo edit: white balance, light, clarity, colour, sharpening.
  * Every correction is measured from the picture and capped, so that a frame
  * that is meant to be dark or warm stays that way. [strength] 1 is natural.
+ * [faces], in the original frame's coordinates, get only the overall light and
+ * colour: added local contrast makes blurred features look like blotches.
  */
-fun finish(source: Raster, target: Raster, strength: Float, scale: Int) {
+fun finish(source: Raster, target: Raster, strength: Float, scale: Int, faces: FaceKeeper? = null) {
     val (width, height) = source.width to source.height
     val small = shrink(source, 1024)
     val curves = measureCurves(small, strength)
@@ -182,6 +184,7 @@ fun finish(source: Raster, target: Raster, strength: Float, scale: Int) {
     val radius = 0.5f * scale
     val pad = (4 * radius).toInt() + 2
     val strip = 64
+    val kept = faces?.scaled(scale)
     inParallel((height + strip - 1) / strip) { s ->
         val top = s * strip
         val bottom = min(top + strip, height)
@@ -196,6 +199,7 @@ fun finish(source: Raster, target: Raster, strength: Float, scale: Int) {
                     LUMA[2] * curves[2][c and 255]
         }
         val soft = gaussian(luma, width, rows, radius)
+        val mask = kept?.mask(0, top, width, bottom - top)
         val random = Random(s.toLong())
         val out = IntArray(width * (bottom - top))
         for (y in top until bottom) {
@@ -215,6 +219,8 @@ fun finish(source: Raster, target: Raster, strength: Float, scale: Int) {
                 val l = luma[p]
                 var change = 0.22f * strength * (l - local).coerceIn(-0.15f, 0.15f) * 4 * l * (1 - l)
                 change += (0.35f * strength * (l - soft[p])).coerceIn(-0.06f, 0.06f)
+                val free = if (mask == null) 1f else 1 - kept.strength * mask[(y - top) * width + x]
+                change *= free
                 // Very fine grain keeps smooth areas from looking synthetic or banding.
                 // The sum of two uniform values is close enough to a bell curve.
                 change += (random.nextFloat() + random.nextFloat() - 1f) * 0.0073f
@@ -225,7 +231,7 @@ fun finish(source: Raster, target: Raster, strength: Float, scale: Int) {
                 val b = curves[2][c and 255]
                 // Vibrance: muted colours gain more than ones that are already strong.
                 val spread = max(r, max(g, b)) - min(r, min(g, b))
-                val vibrance = 1 + 0.14f * strength * (1 - min(spread * 1.5f, 1f))
+                val vibrance = 1 + 0.14f * strength * free * (1 - min(spread * 1.5f, 1f))
                 out[(y - top) * width + x] = (255 shl 24) or
                         (toByte(l + (r - l) * vibrance + change) shl 16) or
                         (toByte(l + (g - l) * vibrance + change) shl 8) or

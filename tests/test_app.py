@@ -177,6 +177,17 @@ def test_finish_is_safe_on_extremes(photo):
     assert finish(photo, 1, 4).shape == photo.shape
 
 
+def test_finish_adds_no_local_contrast_to_kept_faces(portrait):
+    faces = find_faces(portrait)
+    x, y, w, h = (round(v) for v in faces[0])
+    face = np.s_[y + h // 4:y + h * 3 // 4, x + w // 4:x + w * 3 // 4]
+    edges = lambda image: cv2.Laplacian(image[face], cv2.CV_32F).std()
+    plain = finish(portrait, 1.8, 2)
+    kept = finish(portrait, 1.8, 2, FaceKeeper([tuple(v / 2 for v in faces[0])], 1))
+    assert edges(kept) < 0.95 * edges(plain)
+    assert (kept[-60:] == plain[-60:]).all()
+
+
 def test_finish_has_no_strip_seams():
     flat = np.full((1100, 200, 3), 120, np.uint8)
     rows = finish(flat, 1.8).mean(axis=(1, 2))

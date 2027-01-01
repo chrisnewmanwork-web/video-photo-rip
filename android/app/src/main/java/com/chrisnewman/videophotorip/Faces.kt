@@ -78,6 +78,10 @@ class FaceFinder(model: ByteArray) : AutoCloseable {
  * kept instead. [strength] 1 keeps them entirely, 0 leaves faces to the AI.
  */
 class FaceKeeper(private val faces: List<Face>, val strength: Float) {
+    /** The same for a picture enlarged by [scale]. */
+    fun scaled(scale: Int) =
+        FaceKeeper(faces.map { Face(it.x * scale, it.y * scale, it.w * scale, it.h * scale) }, strength)
+
     /** Share of real footage for an area of the frame, or null if no face is near. */
     fun mask(x: Int, y: Int, w: Int, h: Int): FloatArray? {
         var out: FloatArray? = null

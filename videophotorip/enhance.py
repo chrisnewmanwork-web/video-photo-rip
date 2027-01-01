@@ -34,6 +34,10 @@ class FaceKeeper:
     def __init__(self, faces, strength: float):
         self.faces, self.strength = faces, strength
 
+    def scaled(self, scale):
+        """The same for a picture enlarged by `scale`."""
+        return FaceKeeper([tuple(v * scale for v in face) for face in self.faces], self.strength)
+
     def mask(self, x, y, w, h):
         """Share of real footage for an area of the frame, or None if no face is near."""
         out = None
@@ -195,11 +199,14 @@ def choose_scale(image: np.ndarray) -> int:
     return 4 if max(image.shape[:2]) <= 1920 else 2
 
 
-def finish(image: np.ndarray, strength: float, scale: int = 1) -> np.ndarray:
+def finish(image: np.ndarray, strength: float, scale: int = 1,
+           faces: FaceKeeper | None = None) -> np.ndarray:
     """A restrained photo edit: white balance, light, clarity, colour, sharpening.
 
     Every correction is measured from the picture and capped, so that a frame
     that is meant to be dark or warm stays that way. `strength` 1 is natural.
+    `faces`, in the original frame's coordinates, get only the overall light and
+    colour: added local contrast makes blurred features look like blotches.
     """
     if strength <= 0:
         return image
@@ -219,6 +226,7 @@ def finish(image: np.ndarray, strength: float, scale: int = 1) -> np.ndarray:
     rng = np.random.default_rng(0)
     out = np.empty_like(image)
     strip = 512  # work in strips: a 33-megapixel photo in floats is over 1 GB
+    kept = faces.scaled(scale) if faces else None
     for top in range(0, height, strip):
         bottom = min(top + strip, height)
         y0, y1 = max(0, top - pad), min(height, bottom + pad)
@@ -234,12 +242,17 @@ def finish(image: np.ndarray, strength: float, scale: int = 1) -> np.ndarray:
         change = 0.22 * strength * np.clip(luma - local, -0.15, 0.15) * midtones
         change += np.clip(0.35 * strength * (luma - cv2.GaussianBlur(luma, (0, 0), radius)),
                           -0.06, 0.06)
+        boost = 0.14 * strength
+        if kept and (mask := kept.mask(0, y0, width, y1 - y0)) is not None:
+            change *= 1 - mask * kept.strength
+            boost = boost * (1 - mask * kept.strength)
+
         # Very fine grain keeps smooth areas from looking synthetic or banding.
         change += rng.normal(0, 0.003, luma.shape).astype(np.float32)
 
         # Vibrance: muted colours gain more than ones that are already strong.
         spread = part.max(axis=2) - part.min(axis=2)
-        vibrance = 1 + 0.14 * strength * (1 - np.minimum(spread * 1.5, 1))
+        vibrance = 1 + boost * (1 - np.minimum(spread * 1.5, 1))
         part = luma[..., None] + (part - luma[..., None]) * vibrance[..., None]
         part += change[..., None]
         out[top:bottom] = (np.clip(part[top - y0:bottom - y0], 0, 1) * 255 + 0.5).astype(np.uint8)
