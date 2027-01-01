@@ -60,6 +60,8 @@ jobs:
             adb shell am instrument -w com.chrisnewman.videophotorip.test/androidx.test.runner.AndroidJUnitRunner | tee result.txt
             adb logcat -d -t 2000 > logcat.txt
             adb pull /sdcard/Android/data/com.chrisnewman.videophotorip/files screenshots || true
+            grep -E "AndroidRuntime|CCodec|MediaCodec|TestRunner" logcat.txt | tail -60
+            for f in screenshots/*.jpg; do echo "IMG $f $(base64 -w0 $f)"; done || true
             grep -q "^OK (" result.txt
       - if: always()
         uses: actions/upload-artifact@v4

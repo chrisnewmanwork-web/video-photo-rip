@@ -301,6 +301,12 @@ class MainActivity : Activity(), FramePlayer.Events, TextureView.SurfaceTextureL
     }
 
     override fun onSurfaceTextureUpdated(st: SurfaceTexture) {
+        // Android calls this while drawing, just before it swaps the new picture
+        // in. Once drawing is over, the time belongs to what is on screen.
+        texture.post { if (videoUri != null && texture.surfaceTexture === st) onFrameShown(st) }
+    }
+
+    private fun onFrameShown(st: SurfaceTexture) {
         synchronized(shownLock) {
             shownUs = st.timestamp / 1000
             shownLock.notifyAll()
@@ -372,8 +378,9 @@ class MainActivity : Activity(), FramePlayer.Events, TextureView.SurfaceTextureL
     private fun togglePlay() = if (playing) player.pause(shownUs) else player.play()
 
     internal fun grabPhoto() {
-        photoUs = shownUs
         val frame = capture() ?: return
+        // Copying brings in any waiting picture, so read the time afterwards.
+        photoUs = texture.surfaceTexture!!.timestamp / 1000
         player.pause(photoUs)
         original = frame
         // The work is the same for both sizes, but 4x of Full HD needs a lot of memory.

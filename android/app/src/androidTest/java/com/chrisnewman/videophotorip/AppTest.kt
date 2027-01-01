@@ -34,7 +34,7 @@ class AppTest {
     private fun waitFor(what: String, seconds: Int = 30, condition: () -> Boolean) {
         val end = SystemClock.uptimeMillis() + seconds * 1000
         while (!ui(condition)) {
-            assertTrue("timed out: $what", SystemClock.uptimeMillis() < end)
+            assertTrue("timed out: $what, showing ${app.shownUs}", SystemClock.uptimeMillis() < end)
             SystemClock.sleep(20)
         }
     }
@@ -55,8 +55,9 @@ class AppTest {
     private fun screenshot(name: String) {
         SystemClock.sleep(500)
         val shot = instrumentation.uiAutomation.takeScreenshot() ?: return
-        File(context.getExternalFilesDir(null), "$name.png").outputStream().use {
-            shot.compress(Bitmap.CompressFormat.PNG, 100, it)
+        File(context.getExternalFilesDir(null), "$name.jpg").outputStream().use {
+            Bitmap.createScaledBitmap(shot, shot.width / 2, shot.height / 2, true)
+                .compress(Bitmap.CompressFormat.JPEG, 80, it)
         }
     }
 
