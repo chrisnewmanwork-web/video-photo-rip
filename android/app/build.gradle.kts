@@ -5,6 +5,11 @@ plugins {
 
 val onnx = "1.20.0"
 
+// Android installs an update only if its number is higher and its key is the
+// same. GitHub Actions supplies both; see "Android updates" in the README.
+val buildNumber = (findProperty("buildNumber") as String? ?: "1").toInt()
+val keystore: String? = System.getenv("ANDROID_KEYSTORE_FILE")
+
 android {
     namespace = "com.chrisnewman.videophotorip"
     compileSdk = 35
@@ -12,17 +17,26 @@ android {
         applicationId = "com.chrisnewman.videophotorip"
         minSdk = 29
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = buildNumber
+        versionName = "1.0.$buildNumber"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Phones are ARM. The emulator test passes -Pabis=x86_64.
         ndk { abiFilters += (findProperty("abis") as String? ?: "arm64-v8a,armeabi-v7a").split(",") }
     }
+    signingConfigs {
+        if (keystore != null) create("release") {
+            storeFile = file(keystore)
+            // Not a secret: the key file itself is what must stay private.
+            storePassword = "videophotorip"
+            keyAlias = "videophotorip"
+            keyPassword = "videophotorip"
+        }
+    }
     buildTypes {
         release {
             isMinifyEnabled = false
-            // Installable by hand. A Play Store release would need its own key.
-            signingConfig = signingConfigs.getByName("debug")
+            // Without the real key the app still installs, but not as an update.
+            signingConfig = signingConfigs.getByName(if (keystore != null) "release" else "debug")
         }
     }
     compileOptions {

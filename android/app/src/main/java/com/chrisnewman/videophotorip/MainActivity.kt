@@ -163,9 +163,12 @@ class MainActivity : Activity(), FramePlayer.Events, TextureView.SurfaceTextureL
         }
     }
 
+    private fun welcome() =
+        "Tap to choose a video\n\nVersion ${packageManager.getPackageInfo(packageName, 0).versionName}"
+
     private fun buildVideoPage(): View {
         texture = TextureView(this).apply { surfaceTextureListener = this@MainActivity }
-        prompt = label("Tap to choose a video").apply {
+        prompt = label(welcome()).apply {
             textSize = 20f
             gravity = Gravity.CENTER
         }
@@ -337,7 +340,7 @@ class MainActivity : Activity(), FramePlayer.Events, TextureView.SurfaceTextureL
     override fun onFailed(message: String) = runOnUiThread {
         videoUri = null
         setReady(false)
-        prompt.text = "Tap to choose a video"
+        prompt.text = welcome()
         prompt.visibility = View.VISIBLE
         alert(message)
     }

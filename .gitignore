@@ -8,3 +8,6 @@ android/.gradle/
 android/app/build/
 android/local.properties
 *.apk
+*.p12
+*.jks
+*.keystore

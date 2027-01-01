@@ -27,8 +27,8 @@ Needs Android 10 or later. Download **VideoPhotoRip-Android** from the latest
 *Build Android app* run, unzip it and open `VideoPhotoRip.apk` on the phone.
 Android asks you to allow installing from that app the first time.
 
-Each build is signed with a fresh key, so remove the old version before
-installing a newer one. Saved photos are in the gallery and aren't affected.
+To update, install the newer APK over the old one. The version is shown on the
+app's opening screen.
 
 It works like the Windows app, with a few differences:
 
@@ -59,6 +59,14 @@ It works like the Windows app, with a few differences:
 | Enter | Grab photo |
 | Ctrl+O, Ctrl+S | Open video, save photo |
 | Esc | Back to the video |
+
+## Android updates
+
+Every build in GitHub Actions gets a higher version number (`1.0.<run number>`)
+and is signed with the key in the `ANDROID_SIGNING_KEY` repository secret, which
+is the keystore file encoded as base64. Android refuses updates signed with a
+different key, so keep a backup of it and never commit it. Builds of `main` fail
+if the secret is missing; on other branches they fall back to a temporary key.
 
 ## Development
 
