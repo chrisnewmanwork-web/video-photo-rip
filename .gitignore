@@ -4,3 +4,7 @@ __pycache__/
 build/
 dist/
 .pytest_cache/
+android/.gradle/
+android/app/build/
+android/local.properties
+*.apk

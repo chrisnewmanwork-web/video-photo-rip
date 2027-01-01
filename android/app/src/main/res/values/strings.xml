@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Video Photo Rip</string>
+    <string name="position">%1$s / %2$s</string>
+    <style name="AppTheme" parent="@android:style/Theme.DeviceDefault.NoActionBar">
+        <item name="android:windowBackground">@color/background</item>
+        <item name="android:colorAccent">#5B93F5</item>
+    </style>
+    <color name="background">#16181D</color>
+</resources>

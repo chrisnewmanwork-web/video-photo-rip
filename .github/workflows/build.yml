@@ -48,6 +48,10 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: VideoPhotoRip
-      - run: gh release create "$GITHUB_REF_NAME" VideoPhotoRip.exe --repo "$GITHUB_REPOSITORY" --generate-notes
+      # The Android build may have created the release already, or be about to.
+      - run: |
+          gh release create "$GITHUB_REF_NAME" --generate-notes || true
+          gh release upload "$GITHUB_REF_NAME" VideoPhotoRip.exe --clobber
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
