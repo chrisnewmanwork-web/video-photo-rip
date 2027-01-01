@@ -8,7 +8,9 @@ import cv2
 import numpy as np
 import onnxruntime as ort
 
-MODEL = Path(__file__).parent / "models" / "realesr-general-x4v3.onnx"
+MODELS = Path(__file__).parent / "models"
+MODEL = MODELS / "realesr-general-x4v3.onnx"
+FACE_MODEL = MODELS / "yunet.onnx"
 MODEL_SCALE = 4
 TILE = 256   # part of each tile that is kept
 MARGIN = 32  # extra context around it, so that tiles join invisibly
@@ -19,6 +21,81 @@ log = logging.getLogger(__name__)
 
 class Cancelled(Exception):
     pass
+
+
+class FaceKeeper:
+    """Where the faces are, and how much of the real footage to keep there.
+
+    The upscaler draws what it expects to see. On a small or blurred face that
+    means a waxy mask which may not look like the person, so the real pixels are
+    kept instead. `strength` 1 keeps them entirely, 0 leaves faces to the AI.
+    """
+
+    def __init__(self, faces, strength: float):
+        self.faces, self.strength = faces, strength
+
+    def mask(self, x, y, w, h):
+        """Share of real footage for an area of the frame, or None if no face is near."""
+        out = None
+        for fx, fy, fw, fh in self.faces:
+            # Full strength over the face, fading out around the head.
+            rx, ry = fw * 0.75, fh * 0.75
+            cx, cy = fx + fw / 2, fy + fh / 2
+            if (cx + 1.3 * rx < x or cx - 1.3 * rx > x + w
+                    or cy + 1.3 * ry < y or cy - 1.3 * ry > y + h):
+                continue
+            dx = (np.arange(x, x + w, dtype=np.float32) + 0.5 - cx) / rx
+            dy = (np.arange(y, y + h, dtype=np.float32) + 0.5 - cy) / ry
+            t = np.clip((1.3 - np.sqrt(dx[None] ** 2 + dy[:, None] ** 2)) / 0.5, 0, 1)
+            t = t * t * (3 - 2 * t)
+            out = t if out is None else np.maximum(out, t)
+        return out
+
+
+def find_faces(image: np.ndarray) -> list[tuple[float, float, float, float]]:
+    """Faces as (x, y, width, height)."""
+    global _detector
+    if _detector is None:
+        _detector = ort.InferenceSession(FACE_MODEL.read_bytes(),
+                                         providers=["CPUExecutionProvider"])
+    found = []
+    height, width = image.shape[:2]
+    # Small faces need the detail; very large ones are only recognised when reduced.
+    for limit in (1920, 640):
+        shrink = min(1.0, limit / max(height, width))
+        if found and shrink == 1:
+            break
+        w, h = max(1, round(width * shrink)), max(1, round(height * shrink))
+        view = image if shrink == 1 else cv2.resize(image, (w, h), interpolation=cv2.INTER_AREA)
+        view = cv2.copyMakeBorder(view, 0, -h % 32, 0, -w % 32, cv2.BORDER_CONSTANT)
+        bgr = np.ascontiguousarray(view[..., ::-1].transpose(2, 0, 1)[None], np.float32)
+        names = [o.name for o in _detector.get_outputs()]
+        out = dict(zip(names, _detector.run(None, {"input": bgr})))
+        for stride in (8, 16, 32):
+            score = np.sqrt(np.clip(out[f"cls_{stride}"][0, :, 0], 0, 1)
+                            * np.clip(out[f"obj_{stride}"][0, :, 0], 0, 1))
+            for i in np.flatnonzero(score > 0.6):
+                row, col = divmod(int(i), view.shape[1] // stride)
+                bx, by, bw, bh = out[f"bbox_{stride}"][0, i]
+                fw, fh = np.exp(bw) * stride / shrink, np.exp(bh) * stride / shrink
+                cx, cy = (col + bx) * stride / shrink, (row + by) * stride / shrink
+                found.append((float(score[i]), (float(cx - fw / 2), float(cy - fh / 2),
+                                                float(fw), float(fh))))
+    faces = []
+    for _, face in sorted(found, reverse=True):
+        if all(_overlap(face, other) < 0.3 for other in faces):
+            faces.append(face)
+    return faces
+
+
+_detector = None
+
+
+def _overlap(a, b):
+    w = min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0])
+    h = min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1])
+    both = max(w, 0) * max(h, 0)
+    return both / (a[2] * a[3] + b[2] * b[3] - both)
 
 
 class Upscaler:
@@ -62,38 +139,52 @@ class Upscaler:
             return self._session.run(None, {"input": tile})[0]
 
     def upscale(self, image: np.ndarray, scale: int, progress=lambda fraction: None,
-                cancelled=lambda: False) -> np.ndarray:
-        """Enlarge an RGB uint8 image by 2 or 4."""
+                cancelled=lambda: False, faces: FaceKeeper | None = None,
+                update: np.ndarray | None = None) -> np.ndarray:
+        """Enlarge an RGB uint8 image by 2 or 4.
+
+        Pass an earlier result as `update` to redo only the parts with faces.
+        """
         height, width = image.shape[:2]
         rows, cols = -(-height // TILE), -(-width // TILE)
         # Every tile is the same size, which graphics cards handle much faster.
         padded = cv2.copyMakeBorder(image, MARGIN, rows * TILE - height + MARGIN,
                                     MARGIN, cols * TILE - width + MARGIN, cv2.BORDER_REPLICATE)
-        out = np.empty((height * scale, width * scale, 3), np.uint8)
+        out = np.empty((height * scale, width * scale, 3), np.uint8) if update is None else update
         size = TILE + 2 * MARGIN
-        for i in range(rows * cols):
+        tiles = [(y * TILE, x * TILE) for y in range(rows) for x in range(cols)]
+        masks = {t: faces.mask(t[1] - MARGIN, t[0] - MARGIN, size, size) if faces else None
+                 for t in tiles}
+        if update is not None:
+            tiles = [t for t in tiles if masks[t] is not None]
+        for i, (y, x) in enumerate(tiles):
             if cancelled():
                 raise Cancelled
-            y, x = (i // cols) * TILE, (i % cols) * TILE
             tile = padded[y:y + size, x:x + size].astype(np.float32) / 255
             big = self._run(np.ascontiguousarray(tile.transpose(2, 0, 1)[None]))[0]
-            big = self._restore_truth(np.ascontiguousarray(big.transpose(1, 2, 0)), tile)
+            keep = None if masks[y, x] is None else masks[y, x] * faces.strength
+            big = self._restore_truth(np.ascontiguousarray(big.transpose(1, 2, 0)), tile, keep)
             if scale != MODEL_SCALE:
                 big = cv2.resize(big, (size * scale, size * scale), interpolation=cv2.INTER_AREA)
             m = MARGIN * scale
             h, w = min(TILE, height - y) * scale, min(TILE, width - x) * scale
             out[y * scale:y * scale + h, x * scale:x * scale + w] = (
                 np.clip(big[m:m + h, m:m + w], 0, 1) * 255 + 0.5).astype(np.uint8)
-            progress((i + 1) / (rows * cols))
+            progress((i + 1) / len(tiles))
         return out
 
     @staticmethod
-    def _restore_truth(big, tile):
+    def _restore_truth(big, tile, keep):
         """Correct the model's small colour shifts against the real frame, and
-        mix in a little of the real texture so that skin doesn't look plastic."""
+        mix in a little of the real texture so that skin doesn't look plastic:
+        a lot of it where `keep` (0 to 1) says so."""
         full = (big.shape[1], big.shape[0])
         plain = cv2.resize(tile, full, interpolation=cv2.INTER_CUBIC)
-        big = cv2.addWeighted(big, 0.85, plain, 0.15, 0)
+        if keep is None:
+            big = cv2.addWeighted(big, 0.85, plain, 0.15, 0)
+        else:
+            real = 0.15 + 0.85 * cv2.resize(keep, full, interpolation=cv2.INTER_LINEAR)
+            big = big + (plain - big) * real[..., None]
         small = cv2.resize(big, (tile.shape[1], tile.shape[0]), interpolation=cv2.INTER_AREA)
         drift = cv2.GaussianBlur(tile - small, (0, 0), 4)
         return big + cv2.resize(drift, full, interpolation=cv2.INTER_LINEAR)

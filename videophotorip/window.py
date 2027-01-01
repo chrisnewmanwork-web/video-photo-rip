@@ -11,7 +11,8 @@ from PySide6.QtWidgets import (QComboBox, QFileDialog, QHBoxLayout, QLabel, QMai
                                QStyle, QStyleOptionSlider, QVBoxLayout, QWidget)
 
 from . import APP_NAME
-from .enhance import Cancelled, Upscaler, choose_scale, finish
+from .enhance import (Cancelled, FaceKeeper, Upscaler, choose_scale,
+                      find_faces, finish)
 from .player import Player
 from .views import CompareView, VideoView, to_qimage
 
@@ -72,7 +73,7 @@ class SeekSlider(QSlider):
 class Enhancer(QObject):
     """Runs enhancement in the background. Only the newest request reports back."""
     progress = Signal(int, float)
-    done = Signal(int, object)
+    done = Signal(int, object, int)     # job, photo, number of faces
     failed = Signal(int, str)
 
     def __init__(self):
@@ -81,6 +82,8 @@ class Enhancer(QObject):
         self._lock = threading.Lock()   # one job at a time; old ones stop early
         self._upscaler = None
         self._cached = (None, 0, None)  # source, scale, upscaled
+        self._faces = []                # in the cached source
+        self._face_strength = None      # used for the cached result; None if part done
 
     def cancel(self):
         self._job += 1
@@ -92,25 +95,33 @@ class Enhancer(QObject):
     def is_current(self, job):
         return job == self._job
 
-    def start(self, image, scale, strength):
+    def start(self, image, scale, strength, face_strength):
         self._job += 1
-        threading.Thread(target=self._run, args=(self._job, image, scale, strength),
+        threading.Thread(target=self._run, args=(self._job, image, scale, strength, face_strength),
                          daemon=True).start()
 
-    def _run(self, job, image, scale, strength):
+    def _run(self, job, image, scale, strength, face_strength):
         with self._lock:
             try:
                 if not self.is_current(job):
                     return
                 source, cached_scale, big = self._cached
-                if source is not image or cached_scale != scale:
-                    self._cached = (None, 0, None)
+                fresh = source is not image or cached_scale != scale
+                if fresh or self._face_strength != face_strength:
+                    if fresh:
+                        self._cached, big = (None, 0, None), None
+                        self._faces = find_faces(image)
+                    self._face_strength = None
                     self._upscaler = self._upscaler or Upscaler()
                     big = self._upscaler.upscale(
                         image, scale, lambda f: self.progress.emit(job, f),
-                        lambda: not self.is_current(job))
+                        lambda: not self.is_current(job),
+                        FaceKeeper(self._faces, face_strength), big)
                     self._cached = (image, scale, big)
-                self.done.emit(job, finish(big, strength, scale))
+                    self._face_strength = face_strength
+                photo = finish(big, strength, scale)
+                # The cached picture may be updated later, so never hand it out.
+                self.done.emit(job, big.copy() if photo is big else photo, len(self._faces))
             except Cancelled:
                 pass
             except MemoryError:
@@ -231,6 +242,12 @@ class MainWindow(QMainWindow):
         for name, strength in (("No colour edit", 0.0), ("Natural", 1.0), ("Vivid", 1.8)):
             self.look_box.addItem(name, strength)
         self.look_box.setCurrentIndex(1)
+        self.face_box = QComboBox()
+        for name, strength in (("Natural", 1.0), ("Balanced", 0.5), ("Full AI", 0.0)):
+            self.face_box.addItem(name, strength)
+        self.face_box.setToolTip("Natural keeps people's real faces. Full AI redraws them, "
+                                 "which is sharper but can change how they look.")
+        self.face_box.activated.connect(lambda _: self._enhance())
         self.size_box.activated.connect(lambda _: self._enhance())
         self.look_box.activated.connect(lambda _: self._enhance())
         self.save_button = self._button("Save photo…", self.save, "Ctrl+S", primary=True)
@@ -240,6 +257,8 @@ class MainWindow(QMainWindow):
         row.addSpacing(12)
         row.addWidget(QLabel("Size"))
         row.addWidget(self.size_box)
+        row.addWidget(QLabel("Faces"))
+        row.addWidget(self.face_box)
         row.addWidget(QLabel("Look"))
         row.addWidget(self.look_box)
         row.addSpacing(8)
@@ -350,14 +369,14 @@ class MainWindow(QMainWindow):
         self.progress.show()
         self.status.setText("Enhancing…")
         self.enhancer.start(self._original, self.size_box.currentData(),
-                            self.look_box.currentData())
+                            self.look_box.currentData(), self.face_box.currentData())
 
     def _on_progress(self, job, fraction):
         if self.enhancer.is_current(job):
             self.progress.setValue(round(fraction * 1000))
             self.status.setText(f"Enhancing… {fraction:.0%}" if fraction < 1 else "Finishing…")
 
-    def _on_enhanced(self, job, rgb):
+    def _on_enhanced(self, job, rgb, faces):
         if not self.enhancer.is_current(job):
             return
         self._result, self._saved = rgb, False
@@ -365,7 +384,8 @@ class MainWindow(QMainWindow):
         self.progress.hide()
         h, w = rgb.shape[:2]
         old_h, old_w = self._original.shape[:2]
-        self.status.setText(f"{old_w} × {old_h}  →  {w} × {h}  ({w * h / 1e6:.0f} megapixels)")
+        found = f"  ·  {faces} face{'s' * (faces != 1)} found" if faces else ""
+        self.status.setText(f"{old_w} × {old_h}  →  {w} × {h}{found}")
         self.save_button.setEnabled(True)
         self.save_button.setFocus()
 

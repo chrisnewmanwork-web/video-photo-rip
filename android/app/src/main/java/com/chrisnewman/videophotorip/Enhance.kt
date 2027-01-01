@@ -48,8 +48,12 @@ class Upscaler(model: ByteArray, threads: Int) : AutoCloseable {
 
     override fun close() = session.close()
 
-    /** Enlarge [source] by 2 or 4 into [target], which must already be that size. */
-    fun upscale(source: Raster, target: Raster, scale: Int,
+    /**
+     * Enlarge [source] by 2 or 4 into [target], which must already be that size.
+     * With [onlyFaces], [target] holds an earlier result and only the parts with
+     * faces are redone.
+     */
+    fun upscale(source: Raster, target: Raster, scale: Int, faces: FaceKeeper? = null, onlyFaces: Boolean = false,
                 progress: (Float) -> Unit = {}, cancelled: () -> Boolean = { false }) {
         val (width, height) = source.width to source.height
         val cols = (width + TILE - 1) / TILE
@@ -60,7 +64,10 @@ class Upscaler(model: ByteArray, threads: Int) : AutoCloseable {
         val buffer = ByteBuffer.allocateDirect(tile.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
         val side = SIZE * MODEL_SCALE
         val big = FloatArray(3 * side * side)
-        for (i in 0 until rows * cols) {
+        val tiles = (0 until rows * cols).filter {
+            !onlyFaces || keep(faces, it % cols * TILE, it / cols * TILE) != null
+        }
+        for ((done, i) in tiles.withIndex()) {
             if (cancelled()) throw CancellationException()
             val x = i % cols * TILE
             val y = i / cols * TILE
@@ -76,11 +83,13 @@ class Upscaler(model: ByteArray, threads: Int) : AutoCloseable {
             OnnxTensor.createTensor(env, buffer, longArrayOf(1, 3, SIZE.toLong(), SIZE.toLong())).use { input ->
                 session.run(mapOf("input" to input)).use { (it[0] as OnnxTensor).floatBuffer.get(big) }
             }
-            restoreTruth(big, tile)
+            restoreTruth(big, tile, keep(faces, x, y), faces?.strength ?: 0f)
             writeTile(big, target, x, y, min(TILE, width - x), min(TILE, height - y), scale)
-            progress((i + 1f) / (rows * cols))
+            progress((done + 1f) / tiles.size)
         }
     }
+
+    private fun keep(faces: FaceKeeper?, x: Int, y: Int) = faces?.mask(x - MARGIN, y - MARGIN, SIZE, SIZE)
 
     /** Read a SIZE x SIZE square, repeating the edge pixels outside the picture. */
     private fun readPadded(source: Raster, left: Int, top: Int, out: IntArray) {
@@ -98,15 +107,24 @@ class Upscaler(model: ByteArray, threads: Int) : AutoCloseable {
 
     /**
      * Correct the model's small colour shifts against the real frame, and mix in
-     * a little of the real texture so that skin doesn't look plastic.
+     * a little of the real texture so that skin doesn't look plastic: a lot of
+     * it where [keep] (0 to 1, times [strength]) says so.
      */
-    private fun restoreTruth(big: FloatArray, tile: FloatArray) = inParallel(3) { c ->
+    private fun restoreTruth(big: FloatArray, tile: FloatArray, keep: FloatArray?, strength: Float) {
+        val real = keep?.let { enlarge(it, SIZE, SIZE, MODEL_SCALE, cubic = false) }
+        inParallel(3) { c -> restoreChannel(big, tile, c, real, strength) }
+    }
+
+    private fun restoreChannel(big: FloatArray, tile: FloatArray, c: Int, keep: FloatArray?, strength: Float) {
         val area = SIZE * SIZE
         val side = SIZE * MODEL_SCALE
         val base = c * side * side
         val real = tile.copyOfRange(c * area, (c + 1) * area)
         val plain = enlarge(real, SIZE, SIZE, MODEL_SCALE, cubic = true)
-        for (p in plain.indices) big[base + p] = 0.85f * big[base + p] + 0.15f * plain[p]
+        for (p in plain.indices) {
+            val share = if (keep == null) 0.15f else 0.15f + 0.85f * strength * keep[p]
+            big[base + p] += (plain[p] - big[base + p]) * share
+        }
         for (y in 0 until SIZE) for (x in 0 until SIZE) {
             var sum = 0f
             for (dy in 0 until MODEL_SCALE) {
@@ -242,10 +260,10 @@ private val LUMA = floatArrayOf(0.299f, 0.587f, 0.114f)
 
 private fun toByte(v: Float) = (v.coerceIn(0f, 1f) * 255 + 0.5f).toInt()
 
-private class Small(val w: Int, val h: Int, val rgb: Array<FloatArray>)
+internal class Small(val w: Int, val h: Int, val rgb: Array<FloatArray>)
 
 /** An averaged copy whose longer side is at most [limit], as values from 0 to 1. */
-private fun shrink(source: Raster, limit: Int): Small {
+internal fun shrink(source: Raster, limit: Int): Small {
     val ratio = min(1f, limit.toFloat() / max(source.width, source.height))
     val w = max(1, Math.round(source.width * ratio))
     val h = max(1, Math.round(source.height * ratio))

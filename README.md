@@ -47,6 +47,10 @@ It works like the Windows app, with a few differences:
   processor otherwise. On a 4-core processor a Full HD frame takes about 45 seconds.
 - **Look:** *Natural* corrects white balance, light, contrast, colour and
   sharpness within tight limits. *Vivid* goes further. *No colour edit* only enlarges.
+- **Faces:** the AI can redraw a small or blurred face so that it no longer looks
+  like the person. Faces are therefore found automatically (on your device; nobody
+  is identified) and *Natural* keeps the real footage there. *Balanced* mixes in
+  half of the AI version, and *Full AI* is the sharpest but least faithful.
 - **HDR** phone video (HLG and HDR10) is converted to normal photo colours. On
   Android the phone does this itself, so results vary by model.
 - AI enlargement cleans and sharpens, but can't recover what the camera never
@@ -85,11 +89,12 @@ python build.py             # make dist/VideoPhotoRip.exe (on Windows)
 | `views.py`, `window.py` | The interface |
 
 The Android app is in `android/` (Kotlin, no UI libraries) and shares the model
-file. `Enhance.kt` mirrors `enhance.py`, so change both together. Build it with
+files. `Enhance.kt` and `Faces.kt` mirror `enhance.py`, so change them together. Build it with
 Android Studio, or `gradle assembleRelease` in that folder.
 
 Upscaling uses [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN)
 (`realesr-general-x4v3`, BSD 3-Clause, licence in `videophotorip/models`),
-converted by `tools/convert_model.py`. The packaged app also contains Qt/PySide6
+converted by `tools/convert_model.py`. Faces are found with
+[YuNet](https://github.com/ShiqiYu/libfacedetection.train) (BSD 3-Clause). The packaged app also contains Qt/PySide6
 (LGPL) and FFmpeg via PyAV (LGPL/GPL); check their terms before distributing
 it commercially.

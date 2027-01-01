@@ -105,20 +105,29 @@ class CompareView(context: Context) : View(context) {
         canvas.drawBitmap(enhanced, 0f, 0f, null)
         canvas.restore()
         paint.color = Color.WHITE
-        canvas.drawRect(x - density, 0f, x + density, height.toFloat(), paint)
+        canvas.drawRect(x - density * 0.75f, 0f, x + density * 0.75f, height.toFloat(), paint)
         canvas.drawCircle(x, height / 2f, 16 * density, paint)
         paint.color = Color.rgb(0x22, 0x25, 0x2C)
+        for (side in intArrayOf(-1, 1)) {
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = 2 * density
+            paint.strokeCap = Paint.Cap.ROUND
+            val tip = x + side * 9 * density
+            val base = x + side * 4.5f * density
+            canvas.drawLine(base, height / 2f - 4.5f * density, tip, height / 2f, paint)
+            canvas.drawLine(base, height / 2f + 4.5f * density, tip, height / 2f, paint)
+        }
+        paint.style = Paint.Style.FILL
         paint.textAlign = Paint.Align.CENTER
-        canvas.drawText("◂ ▸", x, height / 2f + 5 * density, paint)
-        label(canvas, "Original", 8 * density)
-        label(canvas, "Enhanced", width - 88 * density)
+        label(canvas, "Original", 12 * density)
+        label(canvas, "Enhanced", width - 92 * density)
     }
 
     private fun label(canvas: Canvas, text: String, x: Float) {
         paint.color = Color.argb(160, 0, 0, 0)
-        canvas.drawRoundRect(x, 8 * density, x + 80 * density, 34 * density, 8 * density, 8 * density, paint)
+        canvas.drawRoundRect(x, 12 * density, x + 80 * density, 40 * density, 14 * density, 14 * density, paint)
         paint.color = Color.WHITE
-        canvas.drawText(text, x + 40 * density, 26 * density, paint)
+        canvas.drawText(text, x + 40 * density, 30.5f * density, paint)
     }
 
     private fun zoomTo(value: Float, x: Float, y: Float) {
@@ -173,7 +182,7 @@ class CompareView(context: Context) : View(context) {
     }
 
     companion object {
-        private val BACKGROUND = Color.rgb(0x0C, 0x0D, 0x10)
+        private val BACKGROUND = Palette.canvas
 
         /** The picture at full, half, quarter... size, so that it stays smooth when small. */
         fun levels(full: Bitmap): List<Bitmap> {

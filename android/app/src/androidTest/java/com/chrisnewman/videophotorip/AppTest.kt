@@ -41,7 +41,7 @@ class AppTest {
 
     private fun tap(text: String) = ui {
         val found = ArrayList<android.view.View>()
-        app.window.decorView.findViewsWithText(found, text, android.view.View.FIND_VIEWS_WITH_TEXT)
+        app.window.decorView.findViewsWithText(found, text, android.view.View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION)
         found.first { it.isShown && it.isEnabled }.performClick()
     }
 
@@ -61,21 +61,47 @@ class AppTest {
         }
     }
 
-    @Test
-    fun picksExactFramesAndSavesAPhoto() {
-        val clip = File(context.cacheDir, "steps.mp4")
-        instrumentation.context.assets.open("steps.mp4").use { i -> clip.outputStream().use { i.copyTo(it) } }
+    private fun start(name: String) {
+        val clip = File(context.cacheDir, name)
+        instrumentation.context.assets.open(name).use { i -> clip.outputStream().use { i.copyTo(it) } }
         app = instrumentation.startActivitySync(Intent(context, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        screenshot("welcome")
         ui { app.openVideo(Uri.fromFile(clip)) }
         waitFor("first frame") { app.shownUs >= 0 && frame() == 0 }
+    }
+
+    /** portrait.mp4 is a slow zoom into a public-domain NASA portrait. */
+    @Test
+    fun findsAFaceAndAppliesTheFaceSetting() {
+        start("portrait.mp4")
+        screenshot("portrait-video")
+        tap("Grab photo")
+        waitFor("enhanced", 300) { app.result != null }
+        assertTrue(app.status.text.toString(), "1 face found" in app.status.text)
+        screenshot("portrait-photo")
+        val natural = ui { app.result!! }
+        tap("Faces: Full AI")
+        waitFor("enhanced again", 300) { app.result != null }
+        val redrawn = ui { app.result!! }
+        assertTrue("the face setting changed nothing", !natural.sameAs(redrawn))
+        app.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        SystemClock.sleep(1500)
+        screenshot("portrait-landscape")
+        app.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        ui { app.finish() }
+    }
+
+    @Test
+    fun picksExactFramesAndSavesAPhoto() {
+        start("steps.mp4")
 
         for (i in 1..5) {
-            tap("Frame ▶")
+            tap("Forward one frame")
             waitFor("step to $i") { frame() == i }
         }
         for (i in 4 downTo 2) {
-            tap("◀ Frame")
+            tap("Back one frame")
             waitFor("step back to $i") { frame() == i }
         }
         // The picture on screen really is the frame its time claims.
@@ -86,17 +112,17 @@ class AppTest {
         assertEquals(87 * 2 * 255 / 219.0, level89 - level2, 6.0)
         waitFor("stopped") { app.window.decorView.let { v ->
             val found = ArrayList<android.view.View>()
-            v.findViewsWithText(found, "Play", android.view.View.FIND_VIEWS_WITH_TEXT)
+            v.findViewsWithText(found, "Play", android.view.View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION)
             found.isNotEmpty()
         } }
 
         // Go back to near the only detailed frame, and let the app find it.
         while (ui { frame() } > 45) {
             val at = ui { frame() }
-            tap("◀ Frame")
+            tap("Back one frame")
             waitFor("step back from $at") { frame() == at - 1 }
         }
-        tap("Find sharpest")
+        tap("Sharpest")
         waitFor("sharpest", 60) { app.window.decorView.let { v ->
             val found = ArrayList<android.view.View>()
             v.findViewsWithText(found, "sharper frame", android.view.View.FIND_VIEWS_WITH_TEXT)
@@ -114,12 +140,12 @@ class AppTest {
         assertEquals(gray(original), gray(photo), 25.0)
         screenshot("photo")
 
-        tap("Save")
+        tap("Save photo")
         waitFor("saved") { app.savedUri != null }
         val saved = context.contentResolver.openInputStream(app.savedUri!!).use { BitmapFactory.decodeStream(it) }
         assertEquals(2560, saved!!.width)
         context.contentResolver.delete(app.savedUri!!, null, null)
-        tap("◀ Video")
+        tap("Back to video")
         waitFor("back") { app.original == null && frame() == 40 }
     }
 }

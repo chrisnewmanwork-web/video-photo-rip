@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 from PySide6.QtWidgets import QApplication
 
-from videophotorip.enhance import Cancelled, Upscaler, finish
+from videophotorip.enhance import Cancelled, FaceKeeper, Upscaler, find_faces, finish
 from videophotorip.video import VideoError, VideoReader, _tone_map, TRC_HLG, TRC_PQ
 from videophotorip.window import MainWindow, clock
 
@@ -130,6 +130,42 @@ def test_upscale_keeps_picture_and_has_no_seams(photo, scale):
 def test_upscale_can_be_cancelled(photo):
     with pytest.raises(Cancelled):
         Upscaler(force_cpu=True).upscale(photo, 4, cancelled=lambda: True)
+
+
+@pytest.fixture(scope="session")
+def portrait():
+    path = os.path.join(os.path.dirname(__file__), "portrait.ppm")
+    return cv2.imread(path)[..., ::-1].copy()
+
+
+@pytest.mark.parametrize("size", [24, 110, 900])
+def test_finds_faces_of_any_size(portrait, size):
+    scale = size / 56                   # the face is 56 pixels tall
+    h, w = portrait.shape[:2]
+    image = cv2.resize(portrait, (round(w * scale), round(h * scale)), interpolation=cv2.INTER_AREA)
+    faces = find_faces(image)
+    assert len(faces) == 1
+    x, y, fw, fh = (v / scale for v in faces[0])
+    assert abs(x + fw / 2 - 112) < 8 and abs(y + fh / 2 - 60) < 8
+
+
+def test_finds_no_faces_where_there_are_none(photo):
+    assert find_faces(photo) == []
+
+
+def test_natural_faces_are_the_real_pixels(portrait):
+    faces = find_faces(portrait)
+    up = Upscaler(force_cpu=True)
+    plain = cv2.resize(portrait, None, fx=4, fy=4, interpolation=cv2.INTER_CUBIC).astype(int)
+    ai = up.upscale(portrait, 4, faces=FaceKeeper(faces, 0))
+    natural = up.upscale(portrait, 4, faces=FaceKeeper(faces, 1))
+    x, y, w, h = (round(v * 4) for v in faces[0])
+    face = np.s_[y:y + h, x:x + w]
+    assert np.abs(natural[face] - plain[face]).mean() < 1.5
+    assert np.abs(ai[face] - plain[face]).mean() > 2 * np.abs(natural[face] - plain[face]).mean()
+    assert (ai[-200:] == natural[-200:]).all()      # the rest is untouched
+    # Changing only the face setting gives the same result as starting over.
+    assert (up.upscale(portrait, 4, faces=FaceKeeper(faces, 1), update=ai) == natural).all()
 
 
 def test_finish_is_safe_on_extremes(photo):

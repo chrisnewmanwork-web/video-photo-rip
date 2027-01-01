@@ -77,6 +77,34 @@ class EnhanceTest {
         assertTrue(score(sharp) > 2 * score(soft))
     }
 
+    private val portrait = Memory(256, 256).apply {
+        val rgb = File("../../tests/portrait.ppm").readBytes().takeLast(256 * 256 * 3).map { it.toInt() and 255 }
+        for (i in pixels.indices) pixels[i] = (255 shl 24) or (rgb[3 * i] shl 16) or (rgb[3 * i + 1] shl 8) or rgb[3 * i + 2]
+    }
+
+    private fun faces(image: Raster) =
+        FaceFinder(File("../../videophotorip/models/yunet.onnx").readBytes()).use { it.find(image) }
+
+    @Test
+    fun findsFaces() {
+        val face = faces(portrait).single()
+        assertEquals(112f, face.x + face.w / 2, 8f)
+        assertEquals(60f, face.y + face.h / 2, 8f)
+        assertTrue(faces(photo).isEmpty())
+    }
+
+    @Test
+    fun changingTheFaceSettingMatchesStartingOver() = Upscaler(model(), 4).use { upscaler ->
+        val found = faces(portrait)
+        val natural = Memory(512, 512)
+        val changed = Memory(512, 512)
+        upscaler.upscale(portrait, natural, 2, FaceKeeper(found, 1f))
+        upscaler.upscale(portrait, changed, 2, FaceKeeper(found, 0f))
+        assertTrue(!natural.pixels.contentEquals(changed.pixels))
+        upscaler.upscale(portrait, changed, 2, FaceKeeper(found, 1f), onlyFaces = true)
+        assertTrue(natural.pixels.contentEquals(changed.pixels))
+    }
+
     @Test
     fun clock() {
         assertEquals("00:00.000", MainActivity.clock(0))

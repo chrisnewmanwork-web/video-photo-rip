@@ -5,14 +5,16 @@ import android.app.AlertDialog
 import android.content.ContentValues
 import android.content.Intent
 import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Bitmap
-import android.graphics.Color
 import android.graphics.SurfaceTexture
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.Surface
 import android.view.TextureView
@@ -20,16 +22,14 @@ import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowManager
-import android.widget.ArrayAdapter
-import android.widget.AdapterView
-import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
+import android.widget.ScrollView
 import android.widget.SeekBar
-import android.widget.Spinner
 import android.widget.TextView
-import android.widget.Toast
 import java.util.concurrent.CancellationException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -39,23 +39,27 @@ import kotlin.math.min
 
 class MainActivity : Activity(), FramePlayer.Events, TextureView.SurfaceTextureListener {
     private lateinit var player: FramePlayer
-    private lateinit var videoPage: View
-    private lateinit var photoPage: View
+    private lateinit var videoPage: LinearLayout
+    private lateinit var photoPage: LinearLayout
     private lateinit var videoFrame: FrameLayout
     internal lateinit var texture: TextureView
-    private lateinit var prompt: TextView
+    private lateinit var welcome: View
+    private lateinit var welcomeText: TextView
+    private lateinit var titleLabel: TextView
     private lateinit var seekBar: SeekBar
     private lateinit var timeLabel: TextView
-    private lateinit var playButton: Button
+    private lateinit var lengthLabel: TextView
+    private lateinit var playButton: ImageButton
     private lateinit var hint: TextView
-    private lateinit var videoButtons: List<Button>
+    private lateinit var videoButtons: List<View>
     internal lateinit var compare: CompareView
     private lateinit var progress: ProgressBar
     internal lateinit var status: TextView
-    private lateinit var sizeBox: Spinner
-    private lateinit var lookBox: Spinner
-    internal lateinit var saveButton: Button
-    private lateinit var shareButton: Button
+    private lateinit var faces: Choices
+    private lateinit var look: Choices
+    private lateinit var size: Choices
+    internal lateinit var saveButton: LinearLayout
+    private lateinit var shareButton: ImageButton
 
     private var videoUri: Uri? = null
     private var videoName = "video"
@@ -79,6 +83,8 @@ class MainActivity : Activity(), FramePlayer.Events, TextureView.SurfaceTextureL
     private var upscaler: Upscaler? = null       // background thread only
     private var upscaled: Bitmap? = null         // background thread only
     private var upscaledKey: Pair<Bitmap, Int>? = null
+    private var foundFaces: List<Face> = emptyList()  // in the upscaled frame; background thread only
+    private var faceStrength: Float? = null           // used for it, or null if only partly applied
     internal var original: Bitmap? = null
     internal var result: Bitmap? = null
     private var photoUs = 0L
@@ -96,6 +102,8 @@ class MainActivity : Activity(), FramePlayer.Events, TextureView.SurfaceTextureL
             addView(photoPage)
         })
         photoPage.visibility = View.GONE
+        arrange(resources.configuration)
+        showWelcome(true)
         setReady(false)
         if (state == null) openShared(intent)
     }
@@ -127,60 +135,100 @@ class MainActivity : Activity(), FramePlayer.Events, TextureView.SurfaceTextureL
 
     // --- layout -------------------------------------------------------------
 
-    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
-
-    private fun button(text: String, primary: Boolean = false, action: () -> Unit) = Button(this).apply {
-        this.text = text
-        isAllCaps = false
-        minWidth = 0
-        minimumWidth = 0
-        setPadding(dp(10), 0, dp(10), 0)
-        val states = arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf())
-        backgroundTintList = ColorStateList(states, intArrayOf(Color.rgb(0x1F, 0x22, 0x29),
-            if (primary) Color.rgb(0x2F, 0x6F, 0xDE) else Color.rgb(0x2A, 0x2E, 0x37)))
-        setTextColor(ColorStateList(states, intArrayOf(Color.rgb(0x8A, 0x90, 0x9C), Color.WHITE)))
-        setOnClickListener { action() }
-    }
-
-    private fun label(text: String = "") = TextView(this).apply {
-        this.text = text
-        setTextColor(Color.rgb(0xB4, 0xB9, 0xC3))
-        setPadding(dp(8), dp(2), dp(8), dp(2))
-    }
-
-    private fun row(vararg views: View) = LinearLayout(this).apply {
-        gravity = Gravity.CENTER_VERTICAL
-        for (v in views) addView(v, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-    }
-
-    private fun page(vararg views: View) = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        setBackgroundResource(R.color.background)
-        setPadding(dp(8), dp(8), dp(8), dp(8))
+    /** A picture area with a panel of controls, below it or, in landscape, beside it. */
+    private fun page(picture: View, panel: LinearLayout) = LinearLayout(this).apply {
+        setBackgroundColor(Palette.canvas)
         isClickable = true  // touches must not reach the page underneath
-        for ((i, v) in views.withIndex()) {
-            addView(v, LinearLayout.LayoutParams(MATCH_PARENT, if (i == 0) 0 else WRAP_CONTENT, if (i == 0) 1f else 0f))
+        addView(picture)
+        addView(ScrollView(context).apply {
+            isFillViewport = true
+            background = GradientDrawable().apply { setColor(Palette.surface) }
+            isVerticalScrollBarEnabled = false
+            addView(panel, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        })
+    }
+
+    private fun arrange(config: Configuration) {
+        val beside = config.orientation == Configuration.ORIENTATION_LANDSCAPE
+        for (page in listOf(videoPage, photoPage)) {
+            page.orientation = if (beside) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+            page.getChildAt(0).layoutParams =
+                if (beside) LinearLayout.LayoutParams(0, MATCH_PARENT, 1f) else LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f)
+            val panel = page.getChildAt(1)
+            panel.layoutParams =
+                if (beside) LinearLayout.LayoutParams(dp(360), MATCH_PARENT) else LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)
+            val r = dp(28).toFloat()
+            (panel.background as GradientDrawable).cornerRadii =
+                if (beside) FloatArray(8) else floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
         }
     }
 
-    private fun welcome() =
-        "Tap to choose a video\n\nVersion ${packageManager.getPackageInfo(packageName, 0).versionName}"
+    override fun onConfigurationChanged(config: Configuration) {
+        super.onConfigurationChanged(config)
+        arrange(config)
+    }
 
-    private fun buildVideoPage(): View {
-        texture = TextureView(this).apply { surfaceTextureListener = this@MainActivity }
-        prompt = label(welcome()).apply {
-            textSize = 20f
+    private fun panel() = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(dp(20), dp(14), dp(20), dp(18))
+    }
+
+    private fun buildWelcome(): View {
+        welcomeText = textLabel(15f).apply { gravity = Gravity.CENTER }
+        val version = packageManager.getPackageInfo(packageName, 0).versionName
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
+            setPadding(dp(32), dp(8), dp(32), dp(8))
+            fun add(view: View, top: Int, w: Int = WRAP_CONTENT, h: Int = WRAP_CONTENT) =
+                addView(view, LinearLayout.LayoutParams(w, h).apply { topMargin = dp(top) })
+            add(ImageView(context).apply {
+                setImageResource(R.mipmap.ic_launcher)
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, 0, dp(88), dp(88))
+            add(textLabel(24f, Palette.text, bold = true).apply {
+                text = getString(R.string.app_name)
+                gravity = Gravity.CENTER
+            }, 16)
+            add(welcomeText, 8)
+            add(pillButton("Choose a video", R.drawable.ic_video, primary = true) { chooseVideo() }, 24)
+            add(textLabel(12f).apply { text = getString(R.string.version, version) }, 16)
+        }
+    }
+
+    private fun buildVideoPage(): LinearLayout {
+        texture = TextureView(this).apply { surfaceTextureListener = this@MainActivity }
+        welcome = buildWelcome()
+        titleLabel = textLabel(16f, Palette.text, bold = true).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.MIDDLE
+        }
+        hint = textLabel(13f, Palette.text).apply {
+            background = shape(Palette.raised, dp(16).toFloat())
+            setPadding(dp(14), dp(7), dp(14), dp(7))
+            visibility = View.GONE
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
         videoFrame = FrameLayout(this).apply {
-            setBackgroundColor(Color.rgb(0x0C, 0x0D, 0x10))
             addView(texture, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT, Gravity.CENTER))
-            addView(prompt, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-            setOnClickListener { if (ready) togglePlay() else chooseVideo() }
+            addView(hint, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
+                .apply { bottomMargin = dp(14) })
+            addView(welcome, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            setOnClickListener { if (ready) togglePlay() }
             addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> post { fitTexture() } }
         }
         seekBar = SeekBar(this).apply {
             contentDescription = "Position in video"
+            progressTintList = ColorStateList.valueOf(Palette.accent)
+            progressBackgroundTintList = ColorStateList.valueOf(Palette.muted)
+            thumb = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Palette.text)
+                setSize(dp(20), dp(20))
+            }
+            splitTrack = false
+            setPadding(dp(12), dp(12), dp(12), dp(12))
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(bar: SeekBar, value: Int, fromUser: Boolean) {
                     if (fromUser) player.seek(startUs + value * 1000L)
@@ -189,52 +237,76 @@ class MainActivity : Activity(), FramePlayer.Events, TextureView.SurfaceTextureL
                 override fun onStopTrackingTouch(bar: SeekBar) { draggingBar = false }
             })
         }
-        timeLabel = label("00:00.000 / 00:00.000")
-        hint = label().apply { gravity = Gravity.END }
-        playButton = button("Play") { togglePlay() }
-        videoButtons = listOf(
-            button("◀ Frame") { player.step(-1, shownUs) },
-            playButton,
-            button("Frame ▶") { player.step(1, shownUs) },
-            button("Find sharpest") {
-                setReady(false)
-                hint.text = "Looking…"
-                player.sharpest(shownUs)
-            },
-            button("Grab photo", primary = true) { grabPhoto() },
-        )
-        val (back, play, forward, sharpest, grab) = videoButtons
-        return page(videoFrame, seekBar, row(timeLabel, hint), row(back, play, forward),
-            row(button("Open…") { chooseVideo() }, sharpest, grab))
-    }
+        timeLabel = textLabel(14f, Palette.text, bold = true).apply { fontFeatureSettings = "tnum" }
+        lengthLabel = textLabel(13f).apply { fontFeatureSettings = "tnum" }
 
-    private fun spinner(name: String, items: List<String>) = Spinner(this).apply {
-        contentDescription = name
-        adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, items)
-        onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                if (requested != null && requested != choice()) enhance()
-            }
-            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+        val open = iconButton(R.drawable.ic_folder, "Open a video") { chooseVideo() }
+        val back = iconButton(R.drawable.ic_frame_back, "Back one frame", 56, Palette.raised) { player.step(-1, shownUs) }
+        playButton = iconButton(R.drawable.ic_play, "Play", 72, Palette.text, Palette.canvas) { togglePlay() }
+        val forward = iconButton(R.drawable.ic_frame_forward, "Forward one frame", 56, Palette.raised) { player.step(1, shownUs) }
+        val sharpest = pillButton("Sharpest", R.drawable.ic_sparkle, primary = false) {
+            setReady(false)
+            showHint("Looking for the sharpest moment nearby…")
+            player.sharpest(shownUs)
         }
+        val grab = pillButton("Grab photo", R.drawable.ic_camera, primary = true) { grabPhoto() }
+        videoButtons = listOf(back, playButton, forward, sharpest, grab)
+
+        fun gap(width: Int) = View(this).apply { layoutParams = LinearLayout.LayoutParams(dp(width), 1) }
+        return page(videoFrame, panel().apply {
+            stack(row(titleLabel to 1f, open to 0f))
+            stack(seekBar)
+            stack(row(timeLabel to 1f, lengthLabel to 0f).apply { setPadding(dp(12), 0, dp(12), 0) })
+            stack(row(back to 0f, gap(24) to 0f, playButton to 0f, gap(24) to 0f, forward to 0f).apply {
+                gravity = Gravity.CENTER
+            }, 10)
+            stack(row(sharpest to 1f, gap(12) to 0f, grab to 1.25f), 18)
+        })
     }
 
-    private fun buildPhotoPage(): View {
+    private fun showHint(text: String?) {
+        hint.text = text
+        hint.visibility = if (text == null) View.GONE else View.VISIBLE
+    }
+
+    private fun buildPhotoPage(): LinearLayout {
         compare = CompareView(this)
-        progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 1000 }
-        status = label()
-        sizeBox = spinner("Size", listOf("2× size", "4× size"))
-        lookBox = spinner("Look", listOf("No colour edit", "Natural", "Vivid")).apply { setSelection(1) }
-        saveButton = button("Save", primary = true) { save() }
-        shareButton = button("Share") { share() }
-        return page(compare, progress, status, row(sizeBox, lookBox),
-            row(button("◀ Video") { leavePhoto {} }, shareButton, saveButton))
+        progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 1000
+            progressTintList = ColorStateList.valueOf(Palette.accent)
+            progressBackgroundTintList = ColorStateList.valueOf(Palette.muted)
+        }
+        status = textLabel(14f).apply {
+            gravity = Gravity.CENTER
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        val reenhance = { if (original != null) enhance() }
+        faces = Choices(this, "Faces", listOf("Natural", "Balanced", "Full AI"), 0, reenhance)
+        look = Choices(this, "Look", listOf("Original", "Natural", "Vivid"), 1, reenhance)
+        size = Choices(this, "Size", listOf("2× larger", "4× larger"), 0, reenhance)
+        saveButton = pillButton("Save photo", R.drawable.ic_save, primary = true) { save() }
+        val back = iconButton(R.drawable.ic_back, "Back to video") { leavePhoto {} }
+        shareButton = iconButton(R.drawable.ic_share, "Share") { share() }
+        val title = textLabel(18f, Palette.text, bold = true).apply {
+            text = getString(R.string.your_photo)
+            gravity = Gravity.CENTER
+        }
+        return page(compare, panel().apply {
+            stack(row(back to 0f, title to 1f, shareButton to 0f))
+            stack(status, 2)
+            stack(progress, 4)
+            stack(faces, 6)
+            stack(look, 10)
+            stack(size, 10)
+            stack(saveButton, 18)
+        })
     }
 
     private fun setReady(value: Boolean) {
         ready = value
-        seekBar.isEnabled = value
-        videoButtons.forEach { it.isEnabled = value }
+        seekBar.enable(value)
+        videoButtons.forEach { it.enable(value) }
     }
 
     /** Make the video as large as fits, keeping its shape. */
@@ -272,9 +344,17 @@ class MainActivity : Activity(), FramePlayer.Events, TextureView.SurfaceTextureL
         shownUs = -1
         videoName = displayName(uri)
         setReady(false)
-        prompt.text = "Opening…"
-        prompt.visibility = View.VISIBLE
+        titleLabel.text = videoName
+        showWelcome(false)
+        showHint("Opening…")
         surface?.let { player.open(uri, it, null) }
+    }
+
+    private fun showWelcome(show: Boolean) {
+        welcome.visibility = if (show) View.VISIBLE else View.GONE
+        videoPage.getChildAt(1).visibility = if (show) View.GONE else View.VISIBLE
+        texture.alpha = if (show) 0f else 1f
+        welcomeText.text = getString(R.string.welcome)
     }
 
     private fun displayName(uri: Uri): String {
@@ -315,7 +395,7 @@ class MainActivity : Activity(), FramePlayer.Events, TextureView.SurfaceTextureL
             shownLock.notifyAll()
         }
         if (!draggingBar) seekBar.progress = ((shownUs - startUs) / 1000).toInt()
-        timeLabel.text = getString(R.string.position, clock(shownUs - startUs), clock(durationUs))
+        timeLabel.text = clock(shownUs - startUs)
     }
 
     override fun onOpened(width: Int, height: Int, startUs: Long, durationUs: Long) = runOnUiThread {
@@ -324,30 +404,34 @@ class MainActivity : Activity(), FramePlayer.Events, TextureView.SurfaceTextureL
         this.startUs = startUs
         this.durationUs = durationUs
         seekBar.max = max(1, (durationUs / 1000).toInt())
-        prompt.visibility = View.GONE
-        hint.text = ""
+        lengthLabel.text = clock(durationUs)
+        showHint(null)
         fitTexture()
         setReady(true)
     }
 
     override fun onPlaying(playing: Boolean) = runOnUiThread {
         this.playing = playing
-        playButton.text = if (playing) "Pause" else "Play"
-        if (playing) hint.text = ""
+        val name = if (playing) "Pause" else "Play"
+        playButton.setImageResource(if (playing) R.drawable.ic_pause else R.drawable.ic_play)
+        playButton.contentDescription = name
+        playButton.tooltipText = name
+        if (playing) showHint(null)
         keepScreenOn(playing)
     }
 
     override fun onFailed(message: String) = runOnUiThread {
         videoUri = null
         setReady(false)
-        prompt.text = welcome()
-        prompt.visibility = View.VISIBLE
+        showHint(null)
+        showWelcome(true)
         alert(message)
     }
 
     override fun onSharpest(moved: Boolean) = runOnUiThread {
         setReady(true)
-        hint.text = if (moved) "Moved to a sharper frame" else "Already the sharpest"
+        showHint(if (moved) "Moved to a sharper frame" else "This is already the sharpest nearby")
+        hint.postDelayed({ if (ready) showHint(null) }, 2500)
     }
 
     override fun measure(timeUs: Long): Double {
@@ -387,7 +471,7 @@ class MainActivity : Activity(), FramePlayer.Events, TextureView.SurfaceTextureL
         player.pause(photoUs)
         original = frame
         // The work is the same for both sizes, but 4x of Full HD needs a lot of memory.
-        sizeBox.setSelection(if (max(frame.width, frame.height) <= 1280) 1 else 0)
+        size.select(if (max(frame.width, frame.height) <= 1280) 1 else 0)
         compare.setBefore(CompareView.levels(frame))
         photoPage.visibility = View.VISIBLE
         enhance()
@@ -395,22 +479,18 @@ class MainActivity : Activity(), FramePlayer.Events, TextureView.SurfaceTextureL
 
     // --- photo page ---------------------------------------------------------
 
-    private var requested: Pair<Int, Int>? = null
-
-    private fun choice() = sizeBox.selectedItemPosition to lookBox.selectedItemPosition
-
     private fun enhance() {
         val frame = original ?: return
-        requested = choice()
-        val scale = if (sizeBox.selectedItemPosition == 0) 2 else 4
-        val strength = floatArrayOf(0f, 1f, 1.8f)[lookBox.selectedItemPosition]
+        val scale = if (size.selected == 0) 2 else 4
+        val strength = floatArrayOf(0f, 1f, 1.8f)[look.selected]
+        val keepFaces = floatArrayOf(1f, 0.5f, 0f)[faces.selected]
         val mine = ++job
         result = null
         savedUri = null
         compare.setAfter(emptyList())
-        saveButton.isEnabled = false
-        saveButton.text = "Save"
-        shareButton.isEnabled = false
+        saveButton.enable(false)
+        saveButton.setPillText("Save photo")
+        shareButton.enable(false)
         progress.progress = 0
         progress.visibility = View.VISIBLE
         status.text = "Enhancing…"
@@ -418,9 +498,10 @@ class MainActivity : Activity(), FramePlayer.Events, TextureView.SurfaceTextureL
         background.execute {
             try {
                 if (mine != job) return@execute
-                val photo = makePhoto(frame, scale, strength, mine)
+                val photo = makePhoto(frame, scale, strength, keepFaces, mine)
                 val levels = CompareView.levels(photo)
-                runOnUiThread { if (mine == job) showResult(photo, levels) }
+                val count = foundFaces.size
+                runOnUiThread { if (mine == job) showResult(photo, levels, count) }
             } catch (_: CancellationException) {
             } catch (_: OutOfMemoryError) {
                 forgetUpscaled()
@@ -436,14 +517,19 @@ class MainActivity : Activity(), FramePlayer.Events, TextureView.SurfaceTextureL
         upscaledKey = null
     }
 
-    private fun makePhoto(frame: Bitmap, scale: Int, strength: Float, mine: Int): Bitmap {
-        var big = upscaled
-        if (big == null || upscaledKey != frame to scale) {
+    private fun makePhoto(frame: Bitmap, scale: Int, strength: Float, keepFaces: Float, mine: Int): Bitmap {
+        val ready = upscaled.takeIf { upscaledKey == frame to scale }
+        if (ready == null) {
             forgetUpscaled()
-            val engine = upscaler ?: Upscaler(assets.open(MODEL).use { it.readBytes() },
+            foundFaces = FaceFinder(model("yunet.onnx")).use { it.find(BitmapRaster(frame)) }
+        }
+        val big = ready ?: Bitmap.createBitmap(frame.width * scale, frame.height * scale, Bitmap.Config.ARGB_8888)
+        if (ready == null || faceStrength != keepFaces) {
+            val engine = upscaler ?: Upscaler(model("realesr-general-x4v3.onnx"),
                 Runtime.getRuntime().availableProcessors().coerceIn(1, 4)).also { upscaler = it }
-            big = Bitmap.createBitmap(frame.width * scale, frame.height * scale, Bitmap.Config.ARGB_8888)
-            engine.upscale(BitmapRaster(frame), BitmapRaster(big), scale, { done ->
+            faceStrength = null
+            // A new face setting only changes the parts that have faces.
+            engine.upscale(BitmapRaster(frame), BitmapRaster(big), scale, FaceKeeper(foundFaces, keepFaces), ready != null, { done ->
                 runOnUiThread {
                     if (mine == job) {
                         progress.progress = (done * 1000).toInt()
@@ -453,21 +539,29 @@ class MainActivity : Activity(), FramePlayer.Events, TextureView.SurfaceTextureL
             }, { mine != job })
             upscaled = big
             upscaledKey = frame to scale
+            faceStrength = keepFaces
         }
-        if (strength == 0f) return big
+        // The upscaled picture may be updated later, so never hand it out.
+        if (strength == 0f) return big.copy(Bitmap.Config.ARGB_8888, false)
         val photo = Bitmap.createBitmap(big.width, big.height, Bitmap.Config.ARGB_8888)
         finish(BitmapRaster(big), BitmapRaster(photo), strength, scale)
         return photo
     }
 
-    private fun showResult(photo: Bitmap, levels: List<Bitmap>) {
+    private fun model(name: String) = assets.open(name).use { it.readBytes() }
+
+    private fun showResult(photo: Bitmap, levels: List<Bitmap>, faceCount: Int) {
         keepScreenOn(false)
         result = photo
         compare.setAfter(levels)
         progress.visibility = View.INVISIBLE
-        status.text = "${original!!.width} × ${original!!.height}  →  ${photo.width} × ${photo.height}"
-        saveButton.isEnabled = true
-        shareButton.isEnabled = true
+        status.text = "${photo.width} × ${photo.height}" + when (faceCount) {
+            0 -> ""
+            1 -> "  ·  1 face found"
+            else -> "  ·  $faceCount faces found"
+        }
+        saveButton.enable(true)
+        shareButton.enable(true)
     }
 
     private fun failed(message: String) {
@@ -482,8 +576,8 @@ class MainActivity : Activity(), FramePlayer.Events, TextureView.SurfaceTextureL
         val photo = result ?: return
         savedUri?.let { return then(it) }
         val mine = job
-        saveButton.isEnabled = false
-        shareButton.isEnabled = false
+        saveButton.enable(false)
+        shareButton.enable(false)
         val name = "$videoName ${clock(photoUs - startUs).replace(':', '-')}.jpg"
         background.execute {
             val uri = try {
@@ -494,18 +588,15 @@ class MainActivity : Activity(), FramePlayer.Events, TextureView.SurfaceTextureL
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
                 if (mine == job) {
-                    shareButton.isEnabled = true
-                    saveButton.isEnabled = uri == null
+                    shareButton.enable(true)
+                    saveButton.enable(uri == null)
                     if (uri != null) {
                         savedUri = uri
-                        saveButton.text = "Saved ✓"
+                        saveButton.setPillText("Saved to your gallery")
                     }
                 }
                 if (uri == null) alert("The photo couldn't be saved. Check that the phone has free space.")
-                else {
-                    Toast.makeText(this, "Saved to your gallery", Toast.LENGTH_SHORT).show()
-                    then(uri)
-                }
+                else then(uri)
             }
         }
     }
@@ -554,7 +645,6 @@ class MainActivity : Activity(), FramePlayer.Events, TextureView.SurfaceTextureL
 
     private fun closePhoto() {
         job++
-        requested = null
         original = null
         result = null
         compare.setBefore(emptyList())
@@ -586,7 +676,6 @@ class MainActivity : Activity(), FramePlayer.Events, TextureView.SurfaceTextureL
 
     companion object {
         private const val PICK_VIDEO = 1
-        private const val MODEL = "realesr-general-x4v3.onnx"
 
         fun clock(us: Long): String {
             val ms = max(0, (us + 500) / 1000)
